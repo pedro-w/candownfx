@@ -15,12 +15,26 @@ import org.commonmark.renderer.html.HtmlRenderer;
  */
 public class Wrapper {
 
+    private static final String TEMPLATE = """
+                                     <!DOCTYPE html>
+                                     <html>
+                                     <head>
+                                     <style type="text/css">
+                                     body { margin: 1em ; font-family: sans-serif}
+                                     </style>
+                                     </head>
+                                     <body>
+                                     %s
+                                     </body>
+                                     </html>
+                                     """;
+
     public Renderer getRenderer() {
         Parser parser = Parser.builder().build();
         HtmlRenderer renderer = HtmlRenderer.builder().build();
         return (String input) -> {
             Node parsed = parser.parse(input);
-            return renderer.render(parsed);
+            return TEMPLATE.formatted(renderer.render(parsed));
         };
     }
 }

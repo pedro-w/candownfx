@@ -26,12 +26,10 @@ import javafx.collections.ObservableList;
 import javafx.concurrent.Task;
 import javafx.concurrent.Worker;
 import javafx.event.ActionEvent;
-import javafx.geometry.Insets;
 import javafx.scene.Scene;
 import javafx.scene.control.*;
 import javafx.scene.image.Image;
 import javafx.scene.layout.BorderPane;
-import javafx.scene.layout.StackPane;
 import javafx.scene.web.WebEngine;
 import javafx.scene.web.WebView;
 import javafx.stage.FileChooser;
@@ -307,9 +305,7 @@ public class CanDownFX extends Application {
     private void openFile(Path path) throws IOException {
         Tab tab = new Tab();
         WebView wv = new WebView();
-        StackPane sp = new StackPane(wv);
-        StackPane.setMargin(wv, new Insets(10.0));
-        tab.setContent(sp);
+        tab.setContent(wv);
         tab.setText(path.getFileName().toString());
         tab.setOnClosed(this::onTabClosed);
         wv.setContextMenuEnabled(false);
@@ -339,6 +335,7 @@ public class CanDownFX extends Application {
         tabPane.getSelectionModel().select(tab);
         loadTabContent(tab);
     }
+
     private void onTabClosed(javafx.event.Event event) {
         if (event.getTarget() instanceof Tab tab) {
             if (tab.getProperties().get(KEY) instanceof WatchKey key) {
@@ -346,6 +343,7 @@ public class CanDownFX extends Application {
             }
         }
     }
+
     /**
      * Stop the application. Shuts down the update timer and the execution
      * queue. Save any preferences
