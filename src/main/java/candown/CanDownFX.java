@@ -12,7 +12,6 @@ import java.nio.file.WatchService;
 import java.nio.file.attribute.FileTime;
 import java.util.Map;
 import java.util.Objects;
-import java.util.Timer;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
@@ -42,15 +41,13 @@ import org.w3c.dom.events.Event;
 import org.w3c.dom.events.EventTarget;
 
 /**
- * Application to view markdown files. It is possible to set auto-refresh which
- * updates the view if the file changes.
+ * Application to view markdown files. The view will update if the underlying
+ * file changes.
  *
  * @author Peter Hull
  */
 public class CanDownFX extends Application {
 
-    /// How often to check for file changes (ms)
-    private static final int REFRESH_INTERVAL = 2500;
     /// Key for the SOURCE_FILE property of a tab.
     private static final Object SOURCE_FILE = new Object();
     /// Web engine in a tab
@@ -74,16 +71,14 @@ public class CanDownFX extends Application {
     }
     /// The chooser used to open files
     private final FileChooser chooser = new FileChooser();
-    /// A timer used for auto refresh events
-    private final Timer autorefreshTimer = new Timer("autorefreshTimer", true);
     private final Renderer renderer;
     private final ExecutorService executor = Executors.newSingleThreadExecutor();
     /// Reference to the tab pane Node
     private TabPane tabPane;
     private Stage mainStage;
     private ObservableList<MenuItem> recentFiles;
-    private final WatchService watchService;
-    final private Thread watchThread;
+    private WatchService watchService;
+    private Thread watchThread;
 
     /**
      * Create a new instance of this app.
@@ -93,6 +88,66 @@ public class CanDownFX extends Application {
     public CanDownFX() throws IOException {
         Wrapper wrapper = new Wrapper();
         this.renderer = wrapper.getRenderer();
+
+    }
+
+    /**
+     * Start the application. This sets up the UI and adds in the event
+     * handlers.
+     *
+     * @param primaryStage the stage which is the main one for the application.
+     * @throws java.io.IOException
+     */
+    @Override
+    public void start(Stage primaryStage) throws IOException {
+        // store the main stage for later.
+        this.mainStage = primaryStage;
+        // Set app icon
+        primaryStage.getIcons().addAll(Stream.of("star16.png", "star32.png", "star48.png", "star64.png")
+                .map(s -> getClass().getResource(s).toString())
+                .map(Image::new)
+                .toList());
+
+        // Create all menu items.
+        Menu fileMenu = new Menu("File");
+        MenuItem fileOpenMenu = new MenuItem("Open...");
+        MenuItem fileExportMenu = new MenuItem("Export...");
+        Menu fileRecentMenu = new Menu("Recent");
+        MenuItem fileExitMenu = new MenuItem("Exit");
+        Menu viewMenu = new Menu("View");
+        MenuItem viewRefreshMenu = new MenuItem("Refresh");
+
+        // Assemble the menu bar
+        fileMenu.getItems().addAll(fileOpenMenu, fileExportMenu, fileRecentMenu, new SeparatorMenuItem(), fileExitMenu);
+        viewMenu.getItems().addAll(viewRefreshMenu);
+        MenuBar menuBar = new MenuBar();
+        menuBar.getMenus().addAll(fileMenu, viewMenu);
+
+        // Bind in the handlers
+        fileOpenMenu.setOnAction(this::onOpen);
+        fileExportMenu.setOnAction(this::onExport);
+
+        recentFiles = fileRecentMenu.getItems();
+        viewRefreshMenu.setOnAction(this::onRefresh);
+        fileExitMenu.setOnAction(this::onExit);
+
+        // create and store the tab pane
+        tabPane = new TabPane();
+        // Bind the list of tabs
+        fileExportMenu.disableProperty().bind(Bindings.isEmpty(tabPane.getTabs()));
+
+        // Add the menu and tab view to the root pane
+        BorderPane root = new BorderPane();
+        root.setTop(menuBar);
+        root.setCenter(tabPane);
+
+        // Set up the main (and only) scene.
+        Scene scene = new Scene(root, 400, 600);
+        primaryStage.setTitle("CanDown - Markdown Viewer");
+        primaryStage.setScene(scene);
+        primaryStage.show();
+
+        loadMRU();
         watchService = FileSystems.getDefault().newWatchService();
         watchThread = new Thread(() -> {
             try {
@@ -112,70 +167,7 @@ public class CanDownFX extends Application {
                 }
             }
         }, "Watcher");
-    }
-
-    /**
-     * Start the application. This sets up the UI and adds in the event
-     * handlers.
-     *
-     * @param primaryStage the stage which is the main one for the application.
-     */
-    @Override
-    public void start(Stage primaryStage) {
-        // store the main stage for later.
-        this.mainStage = primaryStage;
-        // Set app icon
-        primaryStage.getIcons().addAll(Stream.of("star16.png", "star32.png", "star48.png", "star64.png")
-                .map(s -> getClass().getResource(s).toString())
-                .map(Image::new)
-                .toList());
-
-        // Create all menu items.
-        Menu fileMenu = new Menu("File");
-        MenuItem fileOpenMenu = new MenuItem("Open...");
-        MenuItem fileExportMenu = new MenuItem("Export...");
-        Menu fileRecentMenu = new Menu("Recent");
-        MenuItem fileExitMenu = new MenuItem("Exit");
-        Menu viewMenu = new Menu("View");
-        MenuItem viewRefreshMenu = new MenuItem("Refresh");
-        CheckMenuItem viewAutoRefreshMenu = new CheckMenuItem("Auto Refresh");
-
-        // Assemble the menu bar
-        fileMenu.getItems().addAll(fileOpenMenu, fileExportMenu, fileRecentMenu, new SeparatorMenuItem(), fileExitMenu);
-        viewMenu.getItems().addAll(viewRefreshMenu, viewAutoRefreshMenu);
-        MenuBar menuBar = new MenuBar();
-        menuBar.getMenus().addAll(fileMenu, viewMenu);
-
-        // Bind in the handlers
-        fileOpenMenu.setOnAction(this::onOpen);
-        fileExportMenu.setOnAction(this::onExport);
-
-        recentFiles = fileRecentMenu.getItems();
-        viewRefreshMenu.setOnAction(this::onRefresh);
-        fileExitMenu.setOnAction(this::onExit);
-        // disable the Refresh menu if auto-refresh is on (because not needed)
-        viewRefreshMenu.disableProperty().bind(viewAutoRefreshMenu.selectedProperty());
-
-        // create and store the tab pane
-        tabPane = new TabPane();
-        // Bind the list of tabs
-        fileExportMenu.disableProperty().bind(Bindings.isEmpty(tabPane.getTabs()));
-
-        // Add the menu and tab view to the root pane
-        BorderPane root = new BorderPane();
-        root.setTop(menuBar);
-        root.setCenter(tabPane);
-
-        // Set up the main (and only) scene.
-        Scene scene = new Scene(root, 400, 600);
-        primaryStage.setTitle("CanDown - Markdown Viewer");
-        primaryStage.setScene(scene);
-        primaryStage.show();
-
-        loadMRU();
         watchThread.start();
-        primaryStage.setOnHiding(eh -> watchThread.interrupt());
-
     }
 
     private void loadMRU() {
@@ -257,8 +249,8 @@ public class CanDownFX extends Application {
      */
     @Override
     public void init() {
-        chooser.getExtensionFilters().add(new FileChooser.ExtensionFilter("Markdown", "*.md", "*.markdown", "*.MD"));
-        chooser.getExtensionFilters().add(new FileChooser.ExtensionFilter("All files", "*.*"));
+        chooser.getExtensionFilters().addAll(new FileChooser.ExtensionFilter("Markdown", "*.md", "*.markdown", "*.MD"),
+                new FileChooser.ExtensionFilter("All files", "*.*"));
     }
 
     /**
@@ -319,6 +311,7 @@ public class CanDownFX extends Application {
         StackPane.setMargin(wv, new Insets(10.0));
         tab.setContent(sp);
         tab.setText(path.getFileName().toString());
+        tab.setOnClosed(this::onTabClosed);
         wv.setContextMenuEnabled(false);
         WebEngine engine = wv.getEngine();
         tab.getProperties().putAll(Map.of(SOURCE_FILE, path, ENGINE, engine));
@@ -346,7 +339,13 @@ public class CanDownFX extends Application {
         tabPane.getSelectionModel().select(tab);
         loadTabContent(tab);
     }
-
+    private void onTabClosed(javafx.event.Event event) {
+        if (event.getTarget() instanceof Tab tab) {
+            if (tab.getProperties().get(KEY) instanceof WatchKey key) {
+                key.cancel();
+            }
+        }
+    }
     /**
      * Stop the application. Shuts down the update timer and the execution
      * queue. Save any preferences
@@ -355,8 +354,8 @@ public class CanDownFX extends Application {
      */
     @Override
     public void stop() throws Exception {
-        autorefreshTimer.cancel();
         executor.shutdownNow();
+        watchThread.interrupt();
         //Store preferences
         Preferences prefs = Preferences.userNodeForPackage(this.getClass());
         prefs.putInt("MRU.N", recentFiles.size());
