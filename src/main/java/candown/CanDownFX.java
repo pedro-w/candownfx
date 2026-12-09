@@ -1,39 +1,43 @@
 package candown;
 
 import java.io.File;
+import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.Map;
 import java.util.Objects;
 import java.util.Timer;
 import java.util.TimerTask;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
+import java.util.logging.Level;
+import java.util.logging.Logger;
 import java.util.prefs.Preferences;
-import java.util.stream.Collectors;
 import java.util.stream.Stream;
 import javafx.application.Application;
 import javafx.application.Platform;
+import javafx.beans.binding.Bindings;
 import javafx.beans.value.ObservableValue;
 import javafx.collections.ObservableList;
 import javafx.concurrent.Task;
+import javafx.concurrent.Worker;
 import javafx.concurrent.WorkerStateEvent;
 import javafx.event.ActionEvent;
-import javafx.event.EventTarget;
+import javafx.geometry.Insets;
 import javafx.scene.Scene;
-import javafx.scene.control.CheckMenuItem;
-import javafx.scene.control.Menu;
-import javafx.scene.control.MenuBar;
-import javafx.scene.control.MenuItem;
-import javafx.scene.control.SeparatorMenuItem;
-import javafx.scene.control.Tab;
-import javafx.scene.control.TabPane;
+import javafx.scene.control.*;
 import javafx.scene.image.Image;
 import javafx.scene.layout.BorderPane;
+import javafx.scene.layout.StackPane;
 import javafx.scene.web.WebEngine;
 import javafx.scene.web.WebView;
 import javafx.stage.FileChooser;
 import javafx.stage.Stage;
+import org.w3c.dom.NodeList;
+import org.w3c.dom.events.Event;
+import org.w3c.dom.events.EventTarget;
 
 /**
  * Application to view markdown files. It is possible to set auto-refresh which
@@ -47,8 +51,11 @@ public class CanDownFX extends Application {
     private static final int REFRESH_INTERVAL = 2500;
     /// Key for the SOURCE_FILE property of a tab.
     private static final Object SOURCE_FILE = new Object();
+    /// Web engine in a tab
+    private static final Object ENGINE = new Object();
     /// Key for the UPDATE_TIME property of a tab.
     private static final Object UPDATE_TIME = new Object();
+    private static final int MRU_MAX_SIZE = 5;
 
     /**
      * The main() method is ignored in correctly deployed JavaFX application.
@@ -61,21 +68,18 @@ public class CanDownFX extends Application {
     public static void main(String[] args) {
         launch(args);
     }
-    /// Reference to the tab pane Node
-    private TabPane tabPane;
     /// The chooser used to open files
     private final FileChooser chooser = new FileChooser();
     /// A timer used for auto refresh events
     private final Timer autorefreshTimer = new Timer("autorefreshTimer", true);
     private final Renderer renderer;
-    
-    private Scene scene;
-    private Stage mainStage;
     private final ExecutorService executor = Executors.newSingleThreadExecutor();
+    /// Reference to the tab pane Node
+    private TabPane tabPane;
+    private Stage mainStage;
     /// Current timer task or null
     private RefreshTask refreshTask;
     private ObservableList<MenuItem> recentFiles;
-    private static final int MRU_MAX_SIZE = 5;
 
     /**
      * Create a new instance of this app.
@@ -98,12 +102,13 @@ public class CanDownFX extends Application {
         // Set app icon
         primaryStage.getIcons().addAll(Stream.of("star16.png", "star32.png", "star48.png", "star64.png")
                 .map(s -> getClass().getResource(s).toString())
-                .map(u -> new Image(u))
-                .collect(Collectors.toList()));
+                .map(Image::new)
+                .toList());
 
         // Create all menu items.
         Menu fileMenu = new Menu("File");
         MenuItem fileOpenMenu = new MenuItem("Open...");
+        MenuItem fileExportMenu = new MenuItem("Export...");
         Menu fileRecentMenu = new Menu("Recent");
         MenuItem fileExitMenu = new MenuItem("Exit");
         Menu viewMenu = new Menu("View");
@@ -111,13 +116,15 @@ public class CanDownFX extends Application {
         CheckMenuItem viewAutoRefreshMenu = new CheckMenuItem("Auto Refresh");
 
         // Assemble the menu bar
-        fileMenu.getItems().addAll(fileOpenMenu, fileRecentMenu, new SeparatorMenuItem(), fileExitMenu);
+        fileMenu.getItems().addAll(fileOpenMenu, fileExportMenu, fileRecentMenu, new SeparatorMenuItem(), fileExitMenu);
         viewMenu.getItems().addAll(viewRefreshMenu, viewAutoRefreshMenu);
         MenuBar menuBar = new MenuBar();
         menuBar.getMenus().addAll(fileMenu, viewMenu);
 
         // Bind in the handlers
         fileOpenMenu.setOnAction(this::onOpen);
+        fileExportMenu.setOnAction(this::onExport);
+
         recentFiles = fileRecentMenu.getItems();
         viewAutoRefreshMenu.selectedProperty().addListener((ObservableValue<? extends Boolean> ov, Boolean oldValue, Boolean newValue) -> {
             if (newValue) {
@@ -135,6 +142,8 @@ public class CanDownFX extends Application {
 
         // create and store the tab pane
         tabPane = new TabPane();
+        // Bind the list of tabs
+        fileExportMenu.disableProperty().bind(Bindings.isEmpty(tabPane.getTabs()));
 
         // Add the menu and tab view to the root pane
         BorderPane root = new BorderPane();
@@ -142,15 +151,19 @@ public class CanDownFX extends Application {
         root.setCenter(tabPane);
 
         // Set up the main (and only) scene.
-        scene = new Scene(root, 300, 250);
+        Scene scene = new Scene(root, 400, 600);
         primaryStage.setTitle("CanDown - Markdown Viewer");
         primaryStage.setScene(scene);
         primaryStage.show();
 
+        loadMRU();
+    }
+
+    private void loadMRU() {
         // Load the preferences
         Preferences prefs = Preferences.userNodeForPackage(this.getClass());
         int n = prefs.getInt("MRU.N", 0);
-        for (int i = 0; i<n; ++i) {
+        for (int i = 0; i < n; ++i) {
             String key = String.format("MRU.%d", i);
             String v = prefs.get(key, null);
             if (v != null) {
@@ -159,15 +172,15 @@ public class CanDownFX extends Application {
             }
         }
     }
-    
+
     private void onTimerTick() {
-        tabPane.getTabs().stream().forEach(this::loadTabContent);
+        tabPane.getTabs().forEach(this::loadTabContent);
     }
 
     /**
      * Refresh handler. Called when the View|Refresh menu is chosen.
      *
-     * @param t the menu event.
+     * @param event the menu event.
      */
     private void onRefresh(ActionEvent event) {
         Tab tab = tabPane.getSelectionModel().getSelectedItem();
@@ -179,12 +192,12 @@ public class CanDownFX extends Application {
     /**
      * Exit handler. Called when the File|Exit menu is chosen.
      *
-     * @param event
+     * @param event the action event (not used)
      */
     private void onExit(ActionEvent event) {
         mainStage.close();
     }
-    
+
     private void onOpen(ActionEvent event) {
         File f = chooser.showOpenDialog(mainStage);
         if (f != null) {
@@ -193,7 +206,7 @@ public class CanDownFX extends Application {
             findOrOpen(f);
         }
     }
-    
+
     private void findOrOpen(File f) {
         for (Tab t : tabPane.getTabs()) {
             if (t.getProperties().get(SOURCE_FILE).equals(f)) {
@@ -207,11 +220,9 @@ public class CanDownFX extends Application {
     /**
      * Initialise the application. Do some things that don't need to be on the
      * application thread.
-     *
-     * @throws Exception
      */
     @Override
-    public void init() throws Exception {
+    public void init() {
         chooser.getExtensionFilters().add(new FileChooser.ExtensionFilter("Markdown", "*.md", "*.markdown", "*.MD"));
         chooser.getExtensionFilters().add(new FileChooser.ExtensionFilter("All files", "*.*"));
     }
@@ -221,45 +232,42 @@ public class CanDownFX extends Application {
      * must have had its SOURCE_FILE property set. If the file has not been
      * updated since it was loaded, don't do anything. If there's an error then
      * the content is set to be the exception message.
+     * <p>
+     * Note: must be called from the application thread.
      *
-     * @note: must be called from the application thread.
      * @param tab the tab to load.
      */
     private void loadTabContent(Tab tab) {
-        final File filename = (File) tab.getProperties().get(SOURCE_FILE);
-        Object updateObject = tab.getProperties().get(UPDATE_TIME);
-        boolean needsReload = true;
-        if (updateObject != null) {
-            long updateTime = (Long) updateObject;
-            needsReload = updateTime != filename.lastModified();
-        }
-        if (needsReload) {
-            tab.getProperties().put(UPDATE_TIME, filename.lastModified());
-            
-            Task<String> reloader = new Task<String>() {
-                
-                @Override
-                protected String call() throws Exception {
-                    String in = new String(Files.readAllBytes(filename.toPath()), StandardCharsets.UTF_8);
-                    return renderer.render(in);
-                    
+        if (tab.getProperties().get(SOURCE_FILE) instanceof File filename) {
+            boolean needsReload = true;
+            if (tab.getProperties().get(UPDATE_TIME) instanceof Long updateTime) {
+                needsReload = updateTime != filename.lastModified();
+            }
+            if (needsReload) {
+                tab.getProperties().put(UPDATE_TIME, filename.lastModified());
+
+                Task<String> reloader = new Task<>() {
+
+                    @Override
+                    protected String call() throws Exception {
+                        String in = Files.readString(filename.toPath());
+                        return renderer.render(in);
+
+                    }
+
+                };
+                if (tab.getProperties().get(ENGINE) instanceof WebEngine webEngine) {
+                    // Succeeded, show the content as html
+                    reloader.setOnSucceeded(event -> {
+                        Object value = event.getSource().getValue();
+                        webEngine.loadContent(Objects.toString(value), "text/html");
+                    });
+                    // Failed, show exception as plain text
+                    reloader.setOnFailed(event -> webEngine.loadContent(event.getSource().getException().toString(), "text/plain"));
+                    // Actually do the work on a different thread.
+                    executor.submit(reloader);
                 }
-                
-            };
-            final WebEngine webEngine = ((WebView) tab.getContent()).getEngine();
-            // Succeeded, show the content as html
-            reloader.setOnSucceeded((WorkerStateEvent event) -> {
-                final Object value = event.getSource().getValue();
-                if (value != null) {
-                    webEngine.loadContent(value.toString(), "text/html");
-                }
-            });
-            // Failed, show exception as plain text
-            reloader.setOnFailed((WorkerStateEvent event) -> {
-                webEngine.loadContent(event.getSource().getException().toString(), "text/plain");
-            });
-            // Actually do the work on a different thread.
-            executor.submit(reloader);
+            }
         }
     }
 
@@ -271,11 +279,25 @@ public class CanDownFX extends Application {
      */
     private void openFile(File filename) {
         Tab tab = new Tab();
-        tab.getProperties().put(SOURCE_FILE, filename.getAbsoluteFile());
         WebView wv = new WebView();
-        tab.setContent(wv);
+        StackPane sp = new StackPane(wv);
+        StackPane.setMargin(wv, new Insets(10.0));
+        tab.setContent(sp);
         tab.setText(filename.getName());
         wv.setContextMenuEnabled(false);
+        WebEngine engine = wv.getEngine();
+        tab.getProperties().putAll(Map.of(SOURCE_FILE, filename.getAbsoluteFile(), ENGINE, engine));
+        // Disable any hyperlinks (taken from https://stackoverflow.com/a/33445383)
+        engine.getLoadWorker().stateProperty().addListener((obs, oldval, newval) -> {
+            if (Objects.equals(newval, Worker.State.SUCCEEDED)) {
+                NodeList anchors = engine.getDocument().getElementsByTagName("a");
+                for (int i = 0; i < anchors.getLength(); ++i) {
+                    if (anchors.item(i) instanceof EventTarget target) {
+                        target.addEventListener("click", Event::preventDefault, false);
+                    }
+                }
+            }
+        });
         tabPane.getTabs().add(tab);
         tabPane.getSelectionModel().select(tab);
         loadTabContent(tab);
@@ -285,7 +307,7 @@ public class CanDownFX extends Application {
      * Stop the application. Shuts down the update timer and the execution
      * queue. Save any preferences
      *
-     * @throws Exception
+     * @throws Exception if something goes wrong
      */
     @Override
     public void stop() throws Exception {
@@ -301,16 +323,16 @@ public class CanDownFX extends Application {
         prefs.sync();
         executor.awaitTermination(10, TimeUnit.SECONDS);
     }
-    
+
     private void onOpenRecent(ActionEvent event) {
-        EventTarget target = event.getTarget();
+        javafx.event.EventTarget target = event.getTarget();
         if (target instanceof MenuItem m) {
             if (m.getUserData() instanceof File f) {
                 findOrOpen(f);
             }
         }
     }
-    
+
     private void addToRecent(File f) {
         MenuItem found = null;
         for (MenuItem recentFile : recentFiles) {
@@ -341,15 +363,28 @@ public class CanDownFX extends Application {
         return item;
     }
 
+    private void onExport(ActionEvent event) {
+        Tab currentTab = tabPane.getSelectionModel().getSelectedItem();
+        if (currentTab.getProperties().get(SOURCE_FILE) instanceof File file) {
+            try {
+                String content = Files.readString(file.toPath(), StandardCharsets.UTF_8);
+                String html = renderer.render(content);
+                Files.writeString(Path.of("test.html"), html, StandardCharsets.UTF_8);
+            } catch (IOException ex) {
+                Logger.getLogger(CanDownFX.class.getName()).log(Level.SEVERE, null, ex);
+            }
+        }
+    }
+
     /**
      * Refresh timer task. Runs onTimerTick(), always on the Application thread.
      */
     private class RefreshTask extends TimerTask {
-        
+
         @Override
         public void run() {
             Platform.runLater(CanDownFX.this::onTimerTick);
         }
     }
-    
+
 }

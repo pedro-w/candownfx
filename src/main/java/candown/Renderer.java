@@ -3,7 +3,6 @@
  * To change this template file, choose Tools | Templates
  * and open the template in the editor.
  */
-
 package candown;
 
 /**
@@ -12,11 +11,12 @@ package candown;
  */
 @FunctionalInterface
 public interface Renderer {
+
     /**
-     * Take the input string in markdown format and
-     * convert to HTML
+     * Take the input string in markdown format and convert to HTML
+     *
      * @param input the markdown string
      * @return the HTML output
      */
-  String render(String input);  
+    String render(String input);
 }

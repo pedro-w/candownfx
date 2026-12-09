@@ -8,12 +8,13 @@ package candown;
 import org.commonmark.node.Node;
 import org.commonmark.parser.Parser;
 import org.commonmark.renderer.html.HtmlRenderer;
+
 /**
  *
  * @author peterhull
  */
 public class Wrapper {
-  
+
     public Renderer getRenderer() {
         Parser parser = Parser.builder().build();
         HtmlRenderer renderer = HtmlRenderer.builder().build();
