@@ -12,7 +12,7 @@
     <action>
         <actionName>debug</actionName>
         <goals>
-            <goal>clean</goal>
+            <goal>process-classes</goal>
             <goal>javafx:run@ide-debug</goal>
         </goals>
         <properties>

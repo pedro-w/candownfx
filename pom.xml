@@ -43,26 +43,25 @@
                 <version>0.0.8</version>
                 <configuration>
                     <mainClass>candown/candown.CanDownFX</mainClass>
+                    <options>
+                        <option>--enable-native-access=javafx.graphics</option>
+                        <option>--enable-native-access=javafx.web</option>
+                    </options>
                 </configuration>
                 <executions>
                     <execution>
-                        
+
                         <id>ide-run</id>
                         <configuration>
-                            <options>
-                                <option>--enable-native-access=javafx.graphics</option>
-                                <option>--enable-native-access=javafx.web</option>
-                            </options>
-                            <mainClass>candown/candown.CanDownFX</mainClass>
+
                         </configuration>
                     </execution>
                     <execution>
                         <id>ide-debug</id>
                         <configuration>
                             <options>
-                                <option>-agentlib:jdwp=transport=dt_socket,server=y,suspend=y,address=*:8000</option>
+                                <option>-agentlib:jdwp=transport=dt_socket,server=n,suspend=y,address=${jpda.address}</option>
                             </options>
-                            <mainClass>candown/candown.CanDownFX</mainClass>
                         </configuration>
                     </execution>
                 </executions>
