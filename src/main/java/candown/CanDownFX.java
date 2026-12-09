@@ -3,12 +3,16 @@ package candown;
 import java.io.File;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.FileSystems;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.StandardWatchEventKinds;
+import java.nio.file.WatchKey;
+import java.nio.file.WatchService;
+import java.nio.file.attribute.FileTime;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Timer;
-import java.util.TimerTask;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
@@ -19,11 +23,9 @@ import java.util.stream.Stream;
 import javafx.application.Application;
 import javafx.application.Platform;
 import javafx.beans.binding.Bindings;
-import javafx.beans.value.ObservableValue;
 import javafx.collections.ObservableList;
 import javafx.concurrent.Task;
 import javafx.concurrent.Worker;
-import javafx.concurrent.WorkerStateEvent;
 import javafx.event.ActionEvent;
 import javafx.geometry.Insets;
 import javafx.scene.Scene;
@@ -53,6 +55,8 @@ public class CanDownFX extends Application {
     private static final Object SOURCE_FILE = new Object();
     /// Web engine in a tab
     private static final Object ENGINE = new Object();
+    /// Watch key
+    private static final Object KEY = new Object();
     /// Key for the UPDATE_TIME property of a tab.
     private static final Object UPDATE_TIME = new Object();
     private static final int MRU_MAX_SIZE = 5;
@@ -77,16 +81,37 @@ public class CanDownFX extends Application {
     /// Reference to the tab pane Node
     private TabPane tabPane;
     private Stage mainStage;
-    /// Current timer task or null
-    private RefreshTask refreshTask;
     private ObservableList<MenuItem> recentFiles;
+    private final WatchService watchService;
+    final private Thread watchThread;
 
     /**
      * Create a new instance of this app.
+     *
+     * @throws java.io.IOException
      */
-    public CanDownFX() {
+    public CanDownFX() throws IOException {
         Wrapper wrapper = new Wrapper();
         this.renderer = wrapper.getRenderer();
+        watchService = FileSystems.getDefault().newWatchService();
+        watchThread = new Thread(() -> {
+            try {
+                while (true) {
+                    WatchKey key = watchService.take();
+                    boolean events = !key.pollEvents().isEmpty();
+                    key.reset();
+                    if (events) {
+                        Platform.runLater(CanDownFX.this::refreshAll);
+                    }
+                }
+            } catch (InterruptedException xep) {
+                try {
+                    watchService.close();
+                } catch (IOException ex) {
+                    System.getLogger(CanDownFX.class.getName()).log(System.Logger.Level.ERROR, (String) null, ex);
+                }
+            }
+        }, "Watcher");
     }
 
     /**
@@ -126,15 +151,6 @@ public class CanDownFX extends Application {
         fileExportMenu.setOnAction(this::onExport);
 
         recentFiles = fileRecentMenu.getItems();
-        viewAutoRefreshMenu.selectedProperty().addListener((ObservableValue<? extends Boolean> ov, Boolean oldValue, Boolean newValue) -> {
-            if (newValue) {
-                refreshTask = new RefreshTask();
-                autorefreshTimer.schedule(refreshTask, 0, REFRESH_INTERVAL);
-            } else {
-                refreshTask.cancel();
-                refreshTask = null;
-            }
-        });
         viewRefreshMenu.setOnAction(this::onRefresh);
         fileExitMenu.setOnAction(this::onExit);
         // disable the Refresh menu if auto-refresh is on (because not needed)
@@ -157,6 +173,9 @@ public class CanDownFX extends Application {
         primaryStage.show();
 
         loadMRU();
+        watchThread.start();
+        primaryStage.setOnHiding(eh -> watchThread.interrupt());
+
     }
 
     private void loadMRU() {
@@ -167,14 +186,20 @@ public class CanDownFX extends Application {
             String key = String.format("MRU.%d", i);
             String v = prefs.get(key, null);
             if (v != null) {
-                File f = new File(v);
+                Path f = Path.of(v);
                 recentFiles.add(makeRecentItem(f));
             }
         }
     }
 
-    private void onTimerTick() {
-        tabPane.getTabs().forEach(this::loadTabContent);
+    private void refreshAll() {
+        tabPane.getTabs().forEach(tab -> {
+            try {
+                this.loadTabContent(tab);
+            } catch (IOException ex) {
+                System.getLogger(CanDownFX.class.getName()).log(System.Logger.Level.ERROR, (String) null, ex);
+            }
+        });
     }
 
     /**
@@ -185,7 +210,11 @@ public class CanDownFX extends Application {
     private void onRefresh(ActionEvent event) {
         Tab tab = tabPane.getSelectionModel().getSelectedItem();
         if (tab != null) {
-            loadTabContent(tab);
+            try {
+                loadTabContent(tab);
+            } catch (IOException ex) {
+                System.getLogger(CanDownFX.class.getName()).log(System.Logger.Level.ERROR, (String) null, ex);
+            }
         }
     }
 
@@ -201,20 +230,25 @@ public class CanDownFX extends Application {
     private void onOpen(ActionEvent event) {
         File f = chooser.showOpenDialog(mainStage);
         if (f != null) {
-            f = f.getAbsoluteFile();
-            addToRecent(f);
-            findOrOpen(f);
+            Path p = f.toPath().toAbsolutePath();
+            addToRecent(p);
+            findOrOpen(p);
         }
     }
 
-    private void findOrOpen(File f) {
+    private void findOrOpen(Path f) {
         for (Tab t : tabPane.getTabs()) {
             if (t.getProperties().get(SOURCE_FILE).equals(f)) {
                 tabPane.getSelectionModel().select(t);
                 return;
             }
         }
-        openFile(f);
+        try {
+            openFile(f);
+        } catch (IOException ex) {
+            // TODO show user
+            System.getLogger(CanDownFX.class.getName()).log(System.Logger.Level.ERROR, (String) null, ex);
+        }
     }
 
     /**
@@ -237,20 +271,21 @@ public class CanDownFX extends Application {
      *
      * @param tab the tab to load.
      */
-    private void loadTabContent(Tab tab) {
-        if (tab.getProperties().get(SOURCE_FILE) instanceof File filename) {
+    private void loadTabContent(Tab tab) throws IOException {
+        if (tab.getProperties().get(SOURCE_FILE) instanceof Path filename) {
             boolean needsReload = true;
-            if (tab.getProperties().get(UPDATE_TIME) instanceof Long updateTime) {
-                needsReload = updateTime != filename.lastModified();
+            FileTime lastModified = Files.getLastModifiedTime(filename);
+            if (tab.getProperties().get(UPDATE_TIME) instanceof FileTime updateTime) {
+                needsReload = updateTime != lastModified;
             }
             if (needsReload) {
-                tab.getProperties().put(UPDATE_TIME, filename.lastModified());
+                tab.getProperties().put(UPDATE_TIME, lastModified);
 
                 Task<String> reloader = new Task<>() {
 
                     @Override
                     protected String call() throws Exception {
-                        String in = Files.readString(filename.toPath());
+                        String in = Files.readString(filename);
                         return renderer.render(in);
 
                     }
@@ -275,18 +310,27 @@ public class CanDownFX extends Application {
      * Open a new tab with the given file. This initialises the tab and then
      * defers loading to loadTabContent()
      *
-     * @param filename the file to use.
+     * @param path the ABSOLUTE file to use.
      */
-    private void openFile(File filename) {
+    private void openFile(Path path) throws IOException {
         Tab tab = new Tab();
         WebView wv = new WebView();
         StackPane sp = new StackPane(wv);
         StackPane.setMargin(wv, new Insets(10.0));
         tab.setContent(sp);
-        tab.setText(filename.getName());
+        tab.setText(path.getFileName().toString());
         wv.setContextMenuEnabled(false);
         WebEngine engine = wv.getEngine();
-        tab.getProperties().putAll(Map.of(SOURCE_FILE, filename.getAbsoluteFile(), ENGINE, engine));
+        tab.getProperties().putAll(Map.of(SOURCE_FILE, path, ENGINE, engine));
+        try {
+            WatchKey key = path.getParent().register(watchService, StandardWatchEventKinds.ENTRY_MODIFY, StandardWatchEventKinds.ENTRY_CREATE);
+            if (key != null) {
+                tab.getProperties().put(KEY, key);
+            }
+        } catch (IOException ex) {
+            System.getLogger(CanDownFX.class.getName()).log(System.Logger.Level.ERROR, "Could not register path", ex);
+        }
+
         // Disable any hyperlinks (taken from https://stackoverflow.com/a/33445383)
         engine.getLoadWorker().stateProperty().addListener((obs, oldval, newval) -> {
             if (Objects.equals(newval, Worker.State.SUCCEEDED)) {
@@ -317,8 +361,8 @@ public class CanDownFX extends Application {
         Preferences prefs = Preferences.userNodeForPackage(this.getClass());
         prefs.putInt("MRU.N", recentFiles.size());
         for (int i = 0; i < recentFiles.size(); ++i) {
-            File f = (File) recentFiles.get(i).getUserData();
-            prefs.put(String.format("MRU.%d", i), f.getAbsolutePath());
+            Path f = (Path) recentFiles.get(i).getUserData();
+            prefs.put(String.format("MRU.%d", i), f.toString());
         }
         prefs.sync();
         executor.awaitTermination(10, TimeUnit.SECONDS);
@@ -327,13 +371,13 @@ public class CanDownFX extends Application {
     private void onOpenRecent(ActionEvent event) {
         javafx.event.EventTarget target = event.getTarget();
         if (target instanceof MenuItem m) {
-            if (m.getUserData() instanceof File f) {
+            if (m.getUserData() instanceof Path f) {
                 findOrOpen(f);
             }
         }
     }
 
-    private void addToRecent(File f) {
+    private void addToRecent(Path f) {
         MenuItem found = null;
         for (MenuItem recentFile : recentFiles) {
             if (Objects.equals(f, recentFile.getUserData())) {
@@ -355,10 +399,10 @@ public class CanDownFX extends Application {
         }
     }
 
-    private MenuItem makeRecentItem(File f) {
+    private MenuItem makeRecentItem(Path path) {
         // Add new
-        MenuItem item = new MenuItem(f.getAbsolutePath());
-        item.setUserData(f);
+        MenuItem item = new MenuItem(path.getFileName().toString());
+        item.setUserData(path);
         item.setOnAction(this::onOpenRecent);
         return item;
     }
@@ -369,21 +413,11 @@ public class CanDownFX extends Application {
             try {
                 String content = Files.readString(file.toPath(), StandardCharsets.UTF_8);
                 String html = renderer.render(content);
+                // TODO
                 Files.writeString(Path.of("test.html"), html, StandardCharsets.UTF_8);
             } catch (IOException ex) {
                 Logger.getLogger(CanDownFX.class.getName()).log(Level.SEVERE, null, ex);
             }
-        }
-    }
-
-    /**
-     * Refresh timer task. Runs onTimerTick(), always on the Application thread.
-     */
-    private class RefreshTask extends TimerTask {
-
-        @Override
-        public void run() {
-            Platform.runLater(CanDownFX.this::onTimerTick);
         }
     }
 
